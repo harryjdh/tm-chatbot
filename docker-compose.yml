@@ -1,0 +1,94 @@
+﻿services:
+  db:
+    image: pgvector/pgvector:pg14
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-damacorch}
+      POSTGRES_USER: ${POSTGRES_USER:-damacorch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-damacorch}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-damacorch} -d ${POSTGRES_DB:-damacorch}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - damacorch-net
+
+  app:
+    build:
+      context: .
+    environment:
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-secret}
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-1}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-*}
+      DB_NAME: ${POSTGRES_DB:-damacorch}
+      DB_USER: ${POSTGRES_USER:-damacorch}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-damacorch}
+      DB_HOST: db
+      DB_PORT: 5432
+      COGNITO_REGION: ${COGNITO_REGION:-}
+      COGNITO_USER_POOL_ID: ${COGNITO_USER_POOL_ID:-}
+      COGNITO_APP_CLIENT_ID: ${COGNITO_APP_CLIENT_ID:-}
+      COGNITO_APP_CLIENT_SECRET: ${COGNITO_APP_CLIENT_SECRET:-}
+      SQS_PUBLISH_ENABLED: ${SQS_PUBLISH_ENABLED:-0}
+      SQS_PUBLISH_QUEUE_URL: ${SQS_PUBLISH_QUEUE_URL:-}
+      SQS_QUEUE_URL: ${SQS_QUEUE_URL:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - .:/app
+    ports:
+      - "8000:8000"
+    networks:
+      - damacorch-net
+
+  worker:
+    build:
+      context: .
+    environment:
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-secret}
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-1}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-*}
+      DB_NAME: ${POSTGRES_DB:-damacorch}
+      DB_USER: ${POSTGRES_USER:-damacorch}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-damacorch}
+      DB_HOST: db
+      DB_PORT: 5432
+      COGNITO_REGION: ${COGNITO_REGION:-}
+      COGNITO_USER_POOL_ID: ${COGNITO_USER_POOL_ID:-}
+      COGNITO_APP_CLIENT_ID: ${COGNITO_APP_CLIENT_ID:-}
+      COGNITO_APP_CLIENT_SECRET: ${COGNITO_APP_CLIENT_SECRET:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-ap-northeast-2}
+      AWS_REGION: ${AWS_REGION:-ap-northeast-2}
+      BEDROCK_REGION: ${BEDROCK_REGION:-ap-northeast-2}
+      BEDROCK_AGENTCORE_ARN: ${BEDROCK_AGENTCORE_ARN:-}
+      SQS_CONSUME_QUEUE_URL: ${SQS_CONSUME_QUEUE_URL:-}
+      SQS_QUEUE_URL: ${SQS_QUEUE_URL:-}
+      SQS_LONG_POLL_SECONDS: ${SQS_LONG_POLL_SECONDS:-20}
+      SQS_MAX_MESSAGES: ${SQS_MAX_MESSAGES:-5}
+      SQS_VISIBILITY_TIMEOUT: ${SQS_VISIBILITY_TIMEOUT:-300}
+      BACKEND_CALLBACK_URL: ${BACKEND_CALLBACK_URL:-http://app:8000/api/analysis-results/callback}
+      BACKEND_CALLBACK_AUTH_HEADER: ${BACKEND_CALLBACK_AUTH_HEADER:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      app:
+        condition: service_started
+    volumes:
+      - .:/app
+    command: python agentcore_sqs_worker.py
+    networks:
+      - damacorch-net
+
+volumes:
+  postgres-data:
+
+networks:
+  damacorch-net:
+    driver: bridge
+
