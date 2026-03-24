@@ -10,6 +10,7 @@ from apps.chat.tools.catalog import fashion_catalog_tool, search_fashion_catalog
 from apps.chat.intent_gate import gate_intent, intent_gate_tool
 from apps.chat.result_rerank import rerank_catalog_items, rerank_catalog_items_tool
 from apps.chat.tools.web import WebSearchService
+from apps.rrf import reciprocal_rank_fusion
 from apps.rag.clients.interfaces import LLMEmbeddingClient
 
 logger = logging.getLogger(__name__)
@@ -144,8 +145,27 @@ class ShoppingAgent:
             return None
 
         live_candidates = self._search_live_candidates(style_label=style_label, item_type=item_type, user_message=user_message)
-        if live_candidates:
+        catalog_candidates = self._resolve_catalog_candidates(
+            user_message=user_message,
+            routed_intent=routed_intent,
+            catalog_category=catalog_category,
+            wants_personal_recommendation=wants_personal_recommendation,
+            style_label=style_label,
+            item_type=item_type,
+        )
+        fused_items = self._fuse_ranked_candidates(
+            live_candidates=live_candidates,
+            catalog_candidates=catalog_candidates,
+            user_message=user_message,
+            style_label=style_label,
+            item_type=item_type,
+        )
+        if fused_items:
+            return {"items": fused_items}
+        if live_candidates and not catalog_candidates:
             return {"items": live_candidates}
+        if catalog_candidates:
+            return {"items": catalog_candidates}
 
         if self.langchain and self.langchain.available:
             payload = self._resolve_items_via_tool_calling(
@@ -175,6 +195,74 @@ class ShoppingAgent:
             top_k=5,
         )
         return {"items": reranked_items}
+
+    def _resolve_catalog_candidates(
+        self,
+        *,
+        user_message: str,
+        routed_intent: str,
+        catalog_category: str,
+        wants_personal_recommendation: bool,
+        style_label: str,
+        item_type: str,
+    ) -> list[dict[str, Any]]:
+        if self.langchain and self.langchain.available:
+            payload = self._resolve_items_via_tool_calling(
+                user_message=user_message,
+                routed_intent=routed_intent,
+                catalog_category=catalog_category,
+                wants_personal_recommendation=wants_personal_recommendation,
+                style_label=style_label,
+                item_type=item_type,
+            )
+            if payload is not None and isinstance(payload.get("items"), list) and payload.get("items"):
+                return [item for item in payload.get("items", []) if isinstance(item, dict)]
+
+        fashion_payload = search_fashion_catalog(
+            user_message=f"{user_message} {style_label} {item_type}".strip(),
+            style=style_label,
+            brand="musinsa",
+            limit=5,
+        )
+        raw_items = fashion_payload.get("items", [])
+        return rerank_catalog_items(
+            items=raw_items if isinstance(raw_items, list) else [],
+            user_message=f"{user_message} {style_label} {item_type}",
+            category="fashion",
+            preferred_provider="musinsa",
+            top_k=5,
+        )
+
+    def _fuse_ranked_candidates(
+        self,
+        *,
+        live_candidates: list[dict[str, Any]],
+        catalog_candidates: list[dict[str, Any]],
+        user_message: str,
+        style_label: str,
+        item_type: str,
+    ) -> list[dict[str, Any]]:
+        if not live_candidates or not catalog_candidates:
+            return []
+
+        fused_items = reciprocal_rank_fusion(
+            [live_candidates, catalog_candidates],
+            key=self._candidate_key,
+            top_k=10,
+        )
+        return rerank_catalog_items(
+            items=[item for item in fused_items if isinstance(item, dict)],
+            user_message=f"{user_message} {style_label} {item_type}".strip(),
+            category="fashion",
+            preferred_provider="musinsa",
+            top_k=5,
+        )
+
+    @staticmethod
+    def _candidate_key(item: dict[str, Any]) -> str:
+        if not isinstance(item, dict):
+            return ""
+        return str(item.get("source_url", "")).strip() or str(item.get("url", "")).strip()
 
     def _resolve_items_via_tool_calling(
         self,

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import patch
+
 from django.test import SimpleTestCase
 
 from apps.chat.agents.shopping_agent import ShoppingAgent
@@ -97,3 +99,58 @@ class ShoppingAgentTests(SimpleTestCase):
         self.assertIn("site:musinsa.com/products", joined)
         self.assertIn("site:musinsa.com/app/goods", joined)
         self.assertIn("site:musinsa.com/goods", joined)
+
+    def test_resolve_items_fuses_live_and_catalog_rankings_with_rrf(self):
+        agent = ShoppingAgent(llm_client=_StubLLMClient(), enabled=True, use_langchain=False)
+        live_candidates = [
+            {
+                "title": "live first",
+                "summary": "",
+                "source_url": "https://www.musinsa.com/products/1",
+                "provider": "musinsa",
+            },
+            {
+                "title": "live second",
+                "summary": "",
+                "source_url": "https://www.musinsa.com/products/2",
+                "provider": "musinsa",
+            },
+        ]
+        catalog_candidates = [
+            {
+                "title": "catalog first",
+                "summary": "",
+                "source_url": "https://www.musinsa.com/products/2",
+                "provider": "musinsa",
+            },
+            {
+                "title": "catalog second",
+                "summary": "",
+                "source_url": "https://www.musinsa.com/products/3",
+                "provider": "musinsa",
+            },
+        ]
+
+        with (
+            patch.object(agent, "_search_live_candidates", return_value=live_candidates),
+            patch.object(agent, "_resolve_catalog_candidates", return_value=catalog_candidates),
+        ):
+            payload = agent._resolve_items(
+                user_message="neutral request",
+                routed_intent="CATALOG_SEARCH",
+                catalog_category="fashion",
+                wants_personal_recommendation=False,
+                style_label="style",
+                item_type="outer",
+            )
+
+        self.assertIsNotNone(payload)
+        assert payload is not None
+        self.assertEqual(
+            [item.get("source_url") for item in payload.get("items", [])[:3]],
+            [
+                "https://www.musinsa.com/products/2",
+                "https://www.musinsa.com/products/1",
+                "https://www.musinsa.com/products/3",
+            ],
+        )
